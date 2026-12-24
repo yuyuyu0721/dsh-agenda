@@ -1,0 +1,11 @@
+node_modules/
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+*.tmp
+*.tmp.*
+.agenda-shot.png
+_acl-report/
+_probe/
+_wtest/

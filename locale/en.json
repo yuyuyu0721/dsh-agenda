@@ -1,0 +1,22 @@
+{
+  "meta": {
+    "title": "Agenda",
+    "description": "Parks the agent's non-blocking questions and the decisions it already defaulted into an agenda bar under the composer, then delivers your answers to the agent as one message. Adds a `park` tool to the agent and keeps the queue per session on this machine."
+  },
+  "label": "Agenda",
+  "decisions": "decisions",
+  "questions": "questions",
+  "submit": "Submit & wake agent",
+  "submitting": "Submitting…",
+  "skipAll": "Skip all",
+  "confirmSkip": "Confirm skip all",
+  "unanswered": "Some questions are still unanswered",
+  "noop": "Nothing to submit",
+  "other": "Other",
+  "defaultTag": "default",
+  "defaultHint": "the agent already continued with this option",
+  "answerPlaceholder": "Answer here…",
+  "delivered": "Delivered — the agent reads it next turn",
+  "stored": "Saved — will be delivered when the session next runs",
+  "empty": "Nothing parked"
+}

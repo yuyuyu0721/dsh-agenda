@@ -1,0 +1,59 @@
+{
+  "name": "dsh-agenda",
+  "version": "0.1.2",
+  "private": true,
+  "description": "把 agent 的次要提问与「替你做的决定」暂存成一张待议清单：不打断当前工作，想回答时在输入框下方一次性批量处理。",
+  "descriptionEn": "Parks the agent's non-blocking questions and defaulted decisions into an agenda band under the composer: the work keeps moving, and you answer everything in one batch when you are ready.",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "icon.svg",
+    "locale",
+    "scripts",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    "docs"
+  ],
+  "engines": {
+    "dsh": ">=0.2.1-rc.2 <0.3.0-0"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "dsh-bundle",
+    "agenda",
+    "composer"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yuyuyu0721/dsh-agenda.git"
+  },
+  "license": "MIT",
+  "scripts": {
+    "smoke": "node scripts/smoke.mjs",
+    "check": "node --check index.js && node --check client.js && node --check scripts/smoke.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}

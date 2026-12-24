@@ -1,0 +1,22 @@
+{
+  "meta": {
+    "title": "待议清单",
+    "description": "把 agent 不阻塞继续工作的提问、以及它已按默认值做掉的决定，暂存成输入框下方的一条「待议」条；你想回答时一次答完，插件把答复合成一条消息投给 agent。会为 agent 增加一个 `park` 工具，清单按会话保存在本机。"
+  },
+  "label": "待议",
+  "decisions": "决定",
+  "questions": "问题",
+  "submit": "提交并唤醒",
+  "submitting": "提交中…",
+  "skipAll": "全部跳过",
+  "confirmSkip": "确认全部跳过",
+  "unanswered": "还有问题没回答",
+  "noop": "没有可提交的内容",
+  "other": "其他",
+  "defaultTag": "默认",
+  "defaultHint": "agent 已按这一项继续执行",
+  "answerPlaceholder": "在这里回答…",
+  "delivered": "已送达，agent 会在下一轮读到",
+  "stored": "已保存，会话空闲时会在下一轮送达",
+  "empty": "暂无待议"
+}

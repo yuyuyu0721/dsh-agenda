@@ -1,0 +1,8 @@
+# dsh-agenda：待议清单（park + 输入框下方的批量答复面板）
+- insert:
+    - id: dsh-agenda
+      name: 'dsh-agenda'
+      config:
+        maxOpen: 6
+        # wake：用户提交后立即唤回本会话；store：只排进会话，不唤醒，下一轮自然生效。
+        wakeMode: wake
