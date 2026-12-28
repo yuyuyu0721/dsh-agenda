@@ -12,6 +12,10 @@ window.__ModuleLoader__.load({
 
     const NS = 'dsh-agenda'
     const POLL_MS = 4000
+    // 标签页在后台时的低频探活间隔：只在「切回来」这条路上才需要立刻拉全速。
+    const HIDDEN_POLL_MS = 60000
+    // 与 index.js 的 trim(answer.value, 2000) 同值：超出部分服务端会静默截掉。
+    const MAX_ANSWER = 2000
     const SKIP_CONFIRM_MS = 6000
 
     const FALLBACK = {
@@ -38,6 +42,7 @@ window.__ModuleLoader__.load({
         undoSkip: '取消跳过',
         failed: '提交失败',
         timedOut: '请求超时',
+        offline: '清单读取失败，正在重试',
       },
       'en': {
         label: 'Agenda',
@@ -62,6 +67,7 @@ window.__ModuleLoader__.load({
         undoSkip: 'Unskip',
         failed: 'Submit failed',
         timedOut: 'Request timed out',
+        offline: 'Could not load the agenda — retrying',
       },
     }
 
@@ -91,6 +97,11 @@ window.__ModuleLoader__.load({
   transition:background-color .16s ease,color .16s ease;
 }
 .dsh-agenda-band:hover{background:var(--da-hover);color:var(--da-ink)}
+/* 状态文字（已送达 / 提交失败 / 读取失败）放在待议条按钮外面：
+   按钮里的文本会被 aria-label 覆盖，读屏用户听不到任何反馈。 */
+.dsh-agenda-row{display:flex;align-items:center;gap:6px;min-width:0}
+.dsh-agenda-row>.dsh-agenda-band{flex:1 1 auto;min-width:0}
+.dsh-agenda-row>.dsh-agenda-flash{flex:0 1 auto;min-width:0;justify-content:flex-end}
 .dsh-agenda-side{
   display:inline-flex;align-items:center;gap:6px;padding:6px 9px;border:0;border-radius:8px;
   background:transparent;color:var(--dsw-alias-label-secondary,#667085);
@@ -109,7 +120,9 @@ window.__ModuleLoader__.load({
 .dsh-agenda-split{display:inline-flex;align-items:center;gap:4px;min-width:0;color:var(--da-ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dsh-agenda-split i{font-style:normal}
 .dsh-agenda-spacer{flex:1 1 auto;min-width:4px}
-.dsh-agenda-flash{display:inline-flex;align-items:center;gap:4px;color:var(--dsw-alias-state-success-primary,#24794a);white-space:nowrap;font-size:11px}
+.dsh-agenda-flash{display:inline-flex;align-items:center;gap:4px;color:var(--dsw-alias-state-success-primary,#24794a);white-space:nowrap;font-size:11px;overflow:hidden;text-overflow:ellipsis}
+.dsh-agenda-flash[data-tone="error"]{color:var(--dsw-alias-state-error-primary,#b43c3c)}
+.dsh-agenda-flash[data-tone="warn"]{color:var(--dsw-alias-state-warn-primary,#b45309)}
 .dsh-agenda-chevron{display:inline-flex;flex:0 0 auto;color:var(--da-ink-3);transition:transform .18s ease}
 .dsh-agenda-band[aria-expanded="true"] .dsh-agenda-chevron{transform:rotate(180deg)}
 /* 收起时用 visibility:hidden 而不是 inert：visibility 能把整棵子树从 tab 顺序和
@@ -194,6 +207,17 @@ window.__ModuleLoader__.load({
       document.head.appendChild(style)
     }
 
+    /**
+     * 插样式必须在 effect 里做，不能在渲染函数体里做：
+     * 渲染期有副作用时，React 丢弃一次渲染（并发渲染、StrictMode 双调用）就会往 head 里多塞一份，
+     * 而渲染阶段写 DOM 本身也是 React 明令禁止的。
+     */
+    function useInjectedStyles() {
+      useEffect(() => {
+        injectStyles()
+      }, [])
+    }
+
     function resolveSessionId(props) {
       const candidates = [
         props && props.sessionId,
@@ -263,13 +287,32 @@ window.__ModuleLoader__.load({
       }, timeoutMs)
       try {
         const response = await fetch(url, { cache: 'no-store', ...init, signal: controller && controller.signal })
-        if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        const payload = await response.json()
-        if (!payload || payload.ok !== true) throw new Error((payload && payload.error) || 'request failed')
+        // 非 2xx 也要先把 body 读出来：服务端那句 {ok:false,error} 才是能说清原因的话，
+        // 只抛 "HTTP 403" 会把「为什么被拒」这条唯一线索丢掉。
+        let payload = null
+        try {
+          payload = await response.json()
+        } catch {}
+        if (!response.ok || payload === null) {
+          const reason = payload && typeof payload.error === 'string' ? payload.error : ''
+          throw new Error(reason ? `HTTP ${response.status}: ${reason}` : `HTTP ${response.status}`)
+        }
+        if (payload.ok !== true) throw new Error((payload && payload.error) || 'request failed')
         return payload
       } finally {
         clearTimeout(timer)
       }
+    }
+
+    /** 把异常整理成一句能直接显示的话：超时、HTTP 状态、服务端原文，其余归到通用失败。 */
+    function describeError(error, tr) {
+      const raw = String((error && error.message) || error || '').trim()
+      if (!raw) return tr('failed')
+      if (/abort/i.test(raw)) return tr('timedOut')
+      if (/^HTTP \d{3}/.test(raw)) return raw
+      // JSON 解析失败、网络层 TypeError 这类英文内部信息对用户没有价值，换成人话。
+      if (/unexpected token|json|failed to fetch|network|load failed/i.test(raw)) return tr('failed')
+      return raw
     }
 
     function sizeOf(items) {
@@ -403,6 +446,8 @@ window.__ModuleLoader__.load({
               React.createElement('input', {
                 className: 'dsh-agenda-input',
                 value: otherText,
+                // 服务端用 trim(value, 2000) 截断；这里先卡住，别让用户敲进去的字被静默截掉。
+                maxLength: MAX_ANSWER,
                 'aria-label': item.text,
                 placeholder: tr('answerPlaceholder'),
                 disabled: disabled || skipped,
@@ -432,6 +477,8 @@ window.__ModuleLoader__.load({
               className: 'dsh-agenda-textarea',
               rows: 1,
               value: value || '',
+              // 与 index.js 的 trim(answer.value, 2000) 对齐：超出的部分服务端会丢，界面得先说清楚。
+              maxLength: MAX_ANSWER,
               'aria-label': item.text,
               placeholder: tr('answerPlaceholder'),
               disabled,
@@ -483,10 +530,16 @@ window.__ModuleLoader__.load({
         const alive = useRef(true)
         const sessionRef = useRef(sessionId)
         const refreshSeq = useRef(0)
+        // 提交序号：提交成功后把在途的 list 请求作废，否则 POST 之前发出的 GET 会带着旧清单回来把它覆盖掉。
+        const submitEpoch = useRef(0)
+        // 轮询连续失败时只提示一次，恢复后清零。
+        const offlineRef = useRef(false)
+        // 收起面板前把焦点还给待议条，别让键盘用户的焦点掉进 visibility:hidden 的子树里。
+        const bandRef = useRef(null)
         // 用 ref 做提交闸门：setBusy 要等下一次渲染才生效，双击会在同一个 tick 里进两次 submit。
         const busyRef = useRef(false)
 
-        injectStyles()
+        useInjectedStyles()
 
         useEffect(() => {
           alive.current = true
@@ -509,6 +562,11 @@ window.__ModuleLoader__.load({
         useEffect(() => {
           if (sessionRef.current === sessionId) return
           sessionRef.current = sessionId
+          offlineRef.current = false
+          // 上一会话在途的提交不会再有意义（finally 里 stillHere() 为假，不会自己清 busy），
+          // 不在这里复位的话，新会话的提交按钮会一直卡在「提交中…」。
+          busyRef.current = false
+          setBusy(false)
           setItems([])
           setDraft({})
           setSkipped({})
@@ -524,28 +582,59 @@ window.__ModuleLoader__.load({
           // 否则 A 会话的清单会落到 B 会话的 dock 上。
           const forSession = sessionId
           const seq = refreshSeq.current + 1
+          const epoch = submitEpoch.current
           refreshSeq.current = seq
           try {
             const payload = await requestJson(`/dsh-agenda/v3/list?sessionId=${encodeURIComponent(forSession)}`)
             if (!alive.current) return true
             if (seq !== refreshSeq.current || sessionRef.current !== forSession) return true
+            // 提交成功过的响应一律作废：它的清单是 POST 之前读的，回填会让刚提交的条目复活。
+            if (epoch !== submitEpoch.current) return true
+            offlineRef.current = false
             const next = Array.isArray(payload.items) ? payload.items : []
             setItems(next)
             publishCount(next.length)
             setDraft((current) => {
+              // 轮询每 4s 一次，内容没变就别换对象：每次返回新对象都会让整棵树重渲染一遍。
               const keep = {}
+              let changed = false
               for (const item of next) {
                 const picked = current[item.id]
-                if (picked !== undefined && picked !== '') keep[item.id] = picked
-                else if (item.kind === 'decision' && Array.isArray(item.options) && item.options.length > 0) keep[item.id] = item.options[0]
+                if (picked !== undefined && picked !== '') {
+                  keep[item.id] = picked
+                  continue
+                }
+                // 只有用户从没碰过这条（也没有残留的空串）才预填默认项，
+                // 否则「其他」里被清空的输入框会在下一次轮询里被自动关掉。
+                if (item.kind === 'decision' && Array.isArray(item.options) && item.options.length > 0) {
+                  if (current[item.id] === undefined) {
+                    keep[item.id] = item.options[0]
+                    changed = true
+                  } else {
+                    keep[item.id] = current[item.id]
+                  }
+                  continue
+                }
+                if (current[item.id] !== undefined) keep[item.id] = current[item.id]
+                else changed = true
               }
-              return keep
+              for (const id of Object.keys(current)) {
+                if (!(id in keep)) changed = true
+              }
+              return changed ? keep : current
             })
             return true
-          } catch {
+          } catch (error) {
+            // 读清单失败不能静默：否则 403/500 时界面永远是「暂无待议」，用户毫无线索。
+            // 但轮询每 8~30s 一次，只在「刚开始失败」那一刻提示一次，别把界面刷成霓虹灯。
+            if (!alive.current || sessionRef.current !== forSession) return false
+            if (!offlineRef.current) {
+              offlineRef.current = true
+              setFlash(`! ${tr('offline')}`)
+            }
             return false
           }
-        }, [sessionId])
+        }, [sessionId, tr])
 
         // 侧栏入口（以及任何外部调用）通过事件把面板展开并刷新一次。
         useEffect(() => {
@@ -570,8 +659,12 @@ window.__ModuleLoader__.load({
               const ok = await refresh()
               if (stopped) return
               fails = ok ? 0 : Math.min(fails + 1, 4)
+              timer = setTimeout(tick, fails === 0 ? POLL_MS : Math.min(30000, POLL_MS * 2 ** fails))
+              return
             }
-            timer = setTimeout(tick, fails === 0 ? POLL_MS : Math.min(30000, POLL_MS * 2 ** fails))
+            // 窗口在后面时没必要继续每 4s 打一次接口：降成 60s 一次的低频探活，
+            // 切回来的那一瞬间由 visibilitychange 立刻补一次全速刷新。
+            timer = setTimeout(tick, HIDDEN_POLL_MS)
           }
           tick()
           const onVisible = () => {
@@ -631,13 +724,17 @@ window.__ModuleLoader__.load({
 
           busyRef.current = true
           setBusy(true)
+          // 记下这次提交是为哪个会话发的：等响应回来时用户可能已经切走了，
+          // 那种情况下成功分支的 setDraft({})/setOpen(false) 会把新会话的草稿整片清掉。
+          const forSession = sessionId
+          const stillHere = () => alive.current && sessionRef.current === forSession
           try {
             const payload = await requestJson('/dsh-agenda/v3/answer', {
               method: 'POST',
               headers: { 'content-type': 'application/json', 'x-dsh-agenda': '1' },
-              body: JSON.stringify({ sessionId, answers, skipped: skip }),
+              body: JSON.stringify({ sessionId: forSession, answers, skipped: skip }),
             })
-            if (!alive.current) return
+            if (!stillHere()) return
             // handled 是数字（answered + dismissed），不是布尔：全部跳过时它大于 0 但没有消息投递。
             if (!payload.handled || payload.handled <= 0) {
               // 服务端说一条都没处理到：多半是另一个窗口已经清过这份清单，拉一次让本地对齐，
@@ -647,11 +744,22 @@ window.__ModuleLoader__.load({
               return
             }
             const done = new Set([...answers.map((item) => item.id), ...skip])
+            // 服务端才是权威：本地按 id 删完后立刻以服务端清单为准再对一次账。
+            // 只信本地 done 集合的话，另一窗口已经答掉的条目会先消失、下一轮轮询又复活。
+            submitEpoch.current += 1
+            refresh()
             setItems((current) => current.filter((item) => !done.has(item.id)))
             setDraft({})
             setSkipped({})
             setSkipConfirm(false)
             setOpen(false)
+            // 收起面板会把提交按钮藏进 visibility:hidden，焦点会掉回 body；先把它还给待议条。
+            if (bandRef.current && typeof bandRef.current.focus === 'function') {
+              try {
+                bandRef.current.focus()
+              } catch {}
+            }
+
             setFlash(
               payload.delivered
                 ? `✓ ${tr('delivered')}`
@@ -663,13 +771,15 @@ window.__ModuleLoader__.load({
             publishCount(Math.max(0, items.length - done.size))
           } catch (error) {
             // 403 / 500 / 超时都压成一个 '!' 是没法排查的，把真实原因带到界面上。
-            const detail = String((error && error.message) || error || '')
-            const reason = /abort/i.test(detail) ? tr('timedOut') : detail || tr('failed')
-            if (alive.current) setOpen(true)
-            setFlash(`! ${tr('failed')}: ${reason}`)
+            const reason = describeError(error, tr)
+            if (!stillHere()) return
+            // 失败时把面板撑开，用户能直接看见哪几条没提交成功；收起状态下只闪一行字太容易被忽略。
+            setOpen(true)
+            setFlash(`! ${reason}`)
           } finally {
             busyRef.current = false
-            if (alive.current) setBusy(false)
+            // busy 挂在不渲染时也一样要清：切回会话后按钮必须是可点的。
+            if (stillHere()) setBusy(false)
           }
         }, [items, draft, skipped, sessionId, tr, refresh])
 
@@ -696,55 +806,71 @@ window.__ModuleLoader__.load({
 
         const empty = items.length === 0
 
+        const flashTone = flash.startsWith('!') ? 'error' : 'ok'
+
         return React.createElement(
           'div',
           { className: 'dsh-agenda-dock', 'data-dsh-agenda': '' },
           React.createElement(
-            'button',
-            {
-              type: 'button',
-              className: 'dsh-agenda-band',
-              'data-empty': empty ? 'true' : 'false',
-              'aria-expanded': empty ? undefined : open,
-              'aria-label': empty ? tr('empty') : `${tr('label')}: ${items.length}`,
-              onClick: toggle,
-            },
-            React.createElement('span', { className: 'dsh-agenda-icon' }, React.createElement(TrayIcon)),
-            empty
-              ? React.createElement('span', { className: 'dsh-agenda-split' }, tr('empty'))
-              : React.createElement(
-                  React.Fragment,
-                  null,
-                  React.createElement(
-                    'span',
-                    { className: 'dsh-agenda-count' },
-                    tr('label'),
-                    ' ',
-                    React.createElement('b', null, items.length),
+            'div',
+            { className: 'dsh-agenda-row' },
+            React.createElement(
+              'button',
+              {
+                type: 'button',
+                className: 'dsh-agenda-band',
+                ref: bandRef,
+                'data-empty': empty ? 'true' : 'false',
+                // 空态下没有任何可展开的内容，做成按钮只会让 Tab 停在一个按了没反应的东西上。
+                tabIndex: empty ? -1 : 0,
+                'aria-expanded': empty ? undefined : open,
+                'aria-label': empty ? tr('empty') : `${tr('label')}: ${items.length}`,
+                onClick: toggle,
+              },
+              React.createElement('span', { className: 'dsh-agenda-icon' }, React.createElement(TrayIcon)),
+              empty
+                ? React.createElement('span', { className: 'dsh-agenda-split' }, tr('empty'))
+                : React.createElement(
+                    React.Fragment,
+                    null,
+                    React.createElement(
+                      'span',
+                      { className: 'dsh-agenda-count' },
+                      tr('label'),
+                      ' ',
+                      React.createElement('b', null, items.length),
+                    ),
+                    React.createElement(
+                      'span',
+                      { className: 'dsh-agenda-split' },
+                      counts.decisions > 0
+                        ? React.createElement('span', null, `${tr('decisions')} ${counts.decisions}`)
+                        : null,
+                      counts.decisions > 0 && counts.questions > 0 ? React.createElement('i', null, '·') : null,
+                      counts.questions > 0
+                        ? React.createElement('span', null, `${tr('questions')} ${counts.questions}`)
+                        : null,
+                    ),
                   ),
-                  React.createElement(
-                    'span',
-                    { className: 'dsh-agenda-split' },
-                    counts.decisions > 0
-                      ? React.createElement('span', null, `${tr('decisions')} ${counts.decisions}`)
-                      : null,
-                    counts.decisions > 0 && counts.questions > 0 ? React.createElement('i', null, '·') : null,
-                    counts.questions > 0
-                      ? React.createElement('span', null, `${tr('questions')} ${counts.questions}`)
-                      : null,
-                  ),
-                ),
-            React.createElement('span', { className: 'dsh-agenda-spacer' }),
-            flash
-              ? React.createElement(
-                  'span',
-                  { className: 'dsh-agenda-flash' },
-                  flash.startsWith('✓') ? React.createElement(Check) : null,
-                  flash.replace(/^[✓!]\s*/, ''),
-                )
-              : null,
-            empty ? null : React.createElement('span', { className: 'dsh-agenda-chevron' }, React.createElement(Chevron)),
+              React.createElement('span', { className: 'dsh-agenda-spacer' }),
+              empty ? null : React.createElement('span', { className: 'dsh-agenda-chevron' }, React.createElement(Chevron)),
+            ),
+            // 状态文字必须在按钮外面：塞进按钮里会被 aria-label 盖掉，读屏用户根本听不到
+            // 「已提交 / 读取失败」这类反馈，而这恰恰是唯一的反馈通道。
+            React.createElement(
+              'span',
+              { className: 'dsh-agenda-flash', 'data-tone': flashTone, role: 'status', 'aria-live': 'polite' },
+              flash
+                ? React.createElement(
+                    React.Fragment,
+                    null,
+                    flash.startsWith('✓') ? React.createElement(Check) : null,
+                    flash.replace(/^[✓!]\s*/, ''),
+                  )
+                : null,
+            ),
           ),
+
           React.createElement(
             'div',
             { className: 'dsh-agenda-body', 'data-open': open ? 'true' : 'false' },
@@ -814,7 +940,7 @@ window.__ModuleLoader__.load({
     /** 侧栏页脚的入口：和输入框下方那条待议条共用同一份清单。 */
     function makeSidebarAction(ctx) {
       return function SidebarAction(props) {
-        injectStyles()
+        useInjectedStyles()
         const tr = usePolyglot(ctx)
         const [count, setCount] = useState(0)
         // 侧栏折叠成 56px 轨道时宿主传 wide:false（SidebarFooterActionOwnerProps），
@@ -861,11 +987,25 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'locale'],
       apply(ctx) {
-        for (const tag of Object.keys(FALLBACK)) {
-          try {
-            ctx.locale.register(NS, tag, FALLBACK[tag])
-          } catch {}
-        }
+        // register() 会返回 disposer；丢掉它，热重载时宿主就会抛
+        // `locale namespace "dsh-agenda" already has locale "zh"`。
+        // 官方插件统一写成 ctx.effect(() => ctx.locale.register(...), 'label')，这里照做。
+        ctx.effect(() => {
+          const disposers = []
+          for (const tag of Object.keys(FALLBACK)) {
+            try {
+              const off = ctx.locale.register(NS, tag, FALLBACK[tag])
+              if (typeof off === 'function') disposers.push(off)
+            } catch {}
+          }
+          return () => {
+            for (const off of disposers.splice(0)) {
+              try {
+                off()
+              } catch {}
+            }
+          }
+        }, 'dsh-agenda: locales')
         const AgendaDock = makeAgendaDock(ctx)
         ctx.slots.inject('conversation.composer.dock', () =>
           ctx.slots.register(

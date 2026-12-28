@@ -16,6 +16,17 @@
 - 收起的面板仍留在 tab 顺序与无障碍树里（`grid-template-rows:0fr` 只是视觉折叠）：改为 `visibility:hidden` + 过渡延迟。
 - 提交成功后侧栏徽章要等下一次轮询才更新：现在就地同步。
 - 侧栏折叠成 56px 轨道时，页脚入口仍按宽栏排版，文字被挤成一团：现在按宿主传的 `wide` 收起文字只留图标，`aria-label` 保留完整名称。
+- **提交在途时切会话会清掉新会话的草稿**：成功分支无条件 `setDraft({}) / setOpen(false)`，而 `alive` 只标记整个组件是否还挂着，跨会话根本不成立。现在提交前记下 `forSession`，回包后按 `sessionRef` 校验，走了就只清 `busy` 不动状态。
+- **提交成功的一瞬间清单会「复活」**：`POST` 之前发出的 `list` 请求带着旧清单回来，把刚清空的列表又填回去。新增 `submitEpoch`，提交成功即自增，任何早于它的在途响应直接丢弃。
+- 读清单失败完全静默：403/500/超时下界面永远显示「暂无待议」，用户没有任何线索。现在把失败原因（含服务端 `error` 原文）显示在状态行，连续失败只提示一次，成功后复位。
+- `requestJson` 不再丢掉错误响应体：原先非 2xx 直接抛 `HTTP 403`，把服务端写好的原因句丢了。
+- **状态文字被 `aria-label` 吞掉**：`✓ 已送达` / `读取失败` 原本画在待议条 `<button>` 内部，而该按钮带 `aria-label`，读屏用户永远听不到唯一的那条反馈。现在移出按钮，独立成 `role="status" aria-live="polite"` 的区域，并按成功/失败着色（新增 `--dsw-alias-state-error-primary` 令牌）。
+- 收起面板后焦点掉回 `body`：提交成功会 `setOpen(false)`，把提交按钮藏进 `visibility:hidden`，键盘用户失去位置。现在收起前把焦点还给待议条。
+- 样式注入写在渲染函数体里（React 禁止渲染期产生副作用，被丢弃的重渲染会重复插 `<style>`）：改到 `useEffect`。
+- 词条注册丢弃了 `locale.register()` 的 disposer：热重载后宿主抛 `locale namespace "dsh-agenda" already has locale "zh"`。改按官方插件的写法包 `ctx.effect(() => …, 'dsh-agenda: locales')`。
+- 标签页在后台时仍在每 4s 轮询：降为 60s 一次的低频探活，切回来由 `visibilitychange` 立刻补一次全速刷新。
+- 空态待议条原本是可聚焦按钮，按了没反应：现在 `tabIndex=-1` 移出 Tab 顺序。
+- 轮询返回的新清单每次都会换掉 `draft` 对象，导致每 4s 无谓重渲染一遍；同时「其他」里被清空的输入框会被自动关掉。现在内容不变就返回原对象，且只在用户从未碰过该条时才预填默认项。
 
 ### Added
 
@@ -23,13 +34,16 @@
 - 「确认全部跳过」加 6 秒超时，过期自动复原，误点不会被挂在那里。
 - 词条补 `skip`、`skipped`、`skipItem`、`undoSkip`、`failed`、`timedOut`（`client.js` 的 fallback 与 `locale/{zh,en}.json` 同步补齐）；`aria-label` / `aria-expanded` / `role="group"` 补齐，读屏能念出每张卡片问的是什么。
 - 冒烟脚本补 7 项回归断言：4 项「只跳过」（`handled=1 && delivered=false`、不投递消息、清空列表）＋ 3 项词条一致性（`zh`/`en` 键集相同、`tr()` 用到的键两份 JSON 都有、client.js 的 fallback 词典也覆盖全部键）。
-- `scripts/ui.mjs`：用假 DOM 跑 `client.js` 的渲染与提交，27 项断言覆盖待议条显隐、默认项徽标、逐项跳过、全部跳过的二次确认与超时、提交失败文案、侧栏徽章、侧栏轨道模式、英文词条，不需要浏览器。
+- `scripts/ui.mjs`：用假 DOM 跑 `client.js` 的渲染与提交，30 项断言覆盖待议条显隐、默认项徽标、逐项跳过、全部跳过的二次确认与超时、提交失败文案、侧栏徽章、侧栏轨道模式、英文词条、词条注册的 `ctx.effect` 归还、状态文字的 `role="status"` 与焦点回收，不需要浏览器。
 
 ### Fixed（宿主契约）
 
 - **投递给 agent 的消息缺 `id` 与 `role`**：`deliver()` 手搓的 `{ role, content }` 能塞进 inbox（inbox 不校验），但会话事件流会收到一条不合 `UserMessage` 契约的消息。现在补上 `id: randomUUID()` 与 `source: { kind: 'user' }`，与宿主 `createUserMessage()` 同形。
 - **热重载后残留旧路由**：归还路由挂在 `ctx.on('dispose', …)` 上，而 cordis 的 `Events` 里根本没有 `dispose` 事件，那段清理永远不会跑，重载后注册同一路径会撞 `duplicate exact route`。改用 `ctx.effect(() => () => { … })` 的清理函数。
-- 冒烟脚本的假 `webServer.register` 原先不返回卸载函数，导致「归还路由」这条路径永远走不到；现在照真宿主返回卸载函数，并新增「卸载后两条路由都消失」「投递消息带 id/role」两项断言（总数 38 项）。
+- 冒烟脚本的假 `webServer.register` 原先不返回卸载函数，导致「归还路由」这条路径永远走不到；现在照真宿主返回卸载函数，并新增「卸载后两条路由都消失」「投递消息带 id/role」两项断言（当时总数 38 项，现为 40 项）。
+- **存档损坏会被静默覆盖**：`AgendaStore.load()` 用空 `catch {}` 吞掉解析错误，随后任何一次 `persist()` 都会用空表覆盖那份文件，用户攒的清单永久消失。现在非 `ENOENT` 的错误先把文件挪成 `agenda.json.corrupt` 留证，再当空存档继续（冒烟 P30a）。
+- **宿主投递接口的拒绝会带崩宿主进程**：`agent.inject()` / `agent.followup()` 返回 Promise，原先直接调用不管返回值，一旦 reject 就是一条未处理拒绝，Node 会以非零码退出。现在统一 `result.catch(() => {})` 接住，投不出去的答复保持未送达、由 `turn/start` 补投（冒烟 P30b）。
+- **写盘失败无声无息**：`persist()` 的 `catch {}` 让「盘满 / 目录只读 / 文件被占」变成静默失败，内存里条目已是 `answered`，重启后会原样回来。现在把失败原因记进 `lastError`，不再假装已存住。
 
 ## [0.1.2]
 

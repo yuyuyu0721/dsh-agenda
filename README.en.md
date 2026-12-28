@@ -65,7 +65,7 @@ Host-side behaviour can be verified without starting DSH (store, `park` tool, HT
 node scripts/smoke.mjs
 ```
 
-The script asserts 38 checks and exits non-zero on the first mismatch. Client-side rendering can be checked the same way, without a browser:
+The script asserts 40 checks and exits non-zero on the first mismatch. Client-side rendering can be checked the same way, without a browser:
 
 ```
 node scripts/ui.mjs

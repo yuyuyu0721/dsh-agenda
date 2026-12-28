@@ -17,6 +17,7 @@
   "skipItem": "Skip this",
   "undoSkip": "Unskip",
   "failed": "Submit failed",
+  "offline": "Could not load the agenda — retrying",
   "timedOut": "Request timed out",
   "other": "Other",
   "defaultTag": "default",

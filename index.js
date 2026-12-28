@@ -49,7 +49,14 @@ class AgendaStore {
       for (const [sessionId, items] of Object.entries(raw)) {
         if (Array.isArray(items)) this.sessions.set(sessionId, items.filter(isItem))
       }
-    } catch {}
+    } catch (error) {
+      // 文件不存在是正常情况；但「存在却读不动」（JSON 损坏、键序被截断）不能静默吞掉：
+      // 下一次 persist() 会直接覆盖它，用户攒的清单就此永久消失。先挪到 .corrupt 留证再继续。
+      if (error && error.code === 'ENOENT') return
+      try {
+        renameSync(this.file, `${this.file}.corrupt`)
+      } catch {}
+    }
   }
 
   persist() {
@@ -65,7 +72,12 @@ class AgendaStore {
       const tmp = `${this.file}.${process.pid}.tmp`
       writeFileSync(tmp, JSON.stringify(Object.fromEntries(this.sessions)))
       renameSync(tmp, this.file)
-    } catch {}
+      this.lastError = ''
+    } catch (error) {
+      // 盘满、目录只读、被别的进程占住——写不进去时内存里已经是「已答」了，
+      // 重启后这些条目会原样回来。不把失败记下来，用户会以为答复已经存住了。
+      this.lastError = String((error && error.message) || error)
+    }
   }
 
   items(sessionId) {
@@ -306,19 +318,20 @@ export function apply(ctx, config = {}) {
     }
     // wake：followup 唤醒 driver；store：inject 只入 inbox，不打断空闲会话。
     // 投不出去就返回 false，让 turn/start 的补投逻辑在会话下次真正开跑时接手。
+    // 宿主的 inject/followup 返回 Promise：不接住 reject 就是一条未处理的 Promise 拒绝，
+    // 在 Node 里会直接把宿主进程带下去；这里只负责让它不炸，成败交给补投兜底。
+    const settle = (result) => {
+      if (result && typeof result.catch === 'function') result.catch(() => {})
+      return true
+    }
     try {
       if (wakeMode === 'store') {
-        if (typeof agent.inject === 'function') {
-          agent.inject(message)
-          return true
-        }
+        if (typeof agent.inject === 'function') return settle(agent.inject(message))
         if (typeof agent.followup !== 'function') return false
-        agent.followup(message)
-        return true
+        return settle(agent.followup(message))
       }
       if (typeof agent.followup !== 'function') return false
-      agent.followup(message)
-      return true
+      return settle(agent.followup(message))
     } catch {
       return false
     }

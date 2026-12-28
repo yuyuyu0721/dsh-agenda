@@ -68,8 +68,8 @@ dsh-agenda/
 ├─ client.js           # Client：composer.dock 待议条、侧栏入口与批量答复面板
 ├─ locale/{zh,en}.json # 文案（meta.title/description + 界面词条，Client 启动时同时注册进 locale 服务）
 ├─ icon.svg            # 插件行图标：36×36、单色描边、无底板
-├─ scripts/smoke.mjs   # 主机侧冒烟：38 项断言（store/tool/route/补投/词条一致性，不启动 DSH）
-├─ scripts/ui.mjs      # 客户端冒烟：27 项断言（用假 DOM 跑 client.js 的渲染与提交，不启动浏览器）
+├─ scripts/smoke.mjs   # 主机侧冒烟：40 项断言（store/tool/route/补投/词条一致性/磁盘与投递异常，不启动 DSH）
+├─ scripts/ui.mjs      # 客户端冒烟：30 项断言（用假 DOM 跑 client.js 的渲染与提交，不启动浏览器）
 └─ docs/DETAIL.md      # 本文
 ```
 

@@ -1,6 +1,6 @@
 // dsh-agenda 主机侧冒烟：不启动 DSH，只验证 store / park 工具 / HTTP 路由 / 事件补投 / 两种唤醒模式的确定行为。
 // 用法：node scripts/smoke.mjs        全部通过时退出码为 0。
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -306,6 +306,36 @@ check('P29 more than 4 options is clamped to 4', tooMany.ok === true && listD.bo
 const longText = await parkD({ kind: 'question', text: `${'x'.repeat(600)}` })
 const listLong = await makeClient(D).get(LIST)
 check('P30 oversized text is trimmed to the 400-char cap', longText.ok === true && listLong.body.items.some((i) => i.text.length === 400), listLong.body.items.map((i) => i.text.length))
+
+// ================= 7b. 磁盘异常与投递异常 =================
+// 这几条盯的都是「静默吞掉」类缺陷：存档损坏、宿主投递 Promise 拒绝时，
+// 原来的空 catch 会让用户以为答复存住了、或者直接在 Node 里炸成未处理拒绝。
+console.log('storage resilience')
+
+// 损坏的存档不能被静默覆盖：先挪成 .corrupt 留证，再当空存档继续。
+const corruptDir = mkdtempSync(join(tmpdir(), 'agenda-corrupt-'))
+writeFileSync(join(corruptDir, 'agenda.json'), '{"s-probe": [{"id": "ag_1", "text": "half-writ')
+const E = mount({ dataDir: corruptDir })
+E.turnStart()
+const parkE = await E.tools[0].execute({ kind: 'question', text: 'still works?' }, { agent: E.agent })
+const corruptBackup = readdirSync(corruptDir).filter((f) => f.endsWith('.corrupt'))
+check('P30a a corrupt store is moved aside instead of being overwritten', parkE.ok === true && corruptBackup.length === 1, corruptBackup)
+
+// 投递接口抛拒绝时不能变成未处理拒绝：deliver 接住它，答复按「未送达」留着等补投。
+const F = mount({ dataDir: mkdtempSync(join(tmpdir(), 'agenda-')), wakeMode: 'store' })
+F.agent.inject = () => Promise.reject(new Error('inbox closed'))
+let unhandled = 0
+const onUnhandled = () => {
+  unhandled += 1
+}
+process.on('unhandledRejection', onUnhandled)
+F.turnStart()
+await F.tools[0].execute({ kind: 'question', text: 'reject path?' }, { agent: F.agent })
+const listF = await makeClient(F).get(LIST)
+await makeClient(F).post(ANSWER, { sessionId: 's-probe', answers: [{ id: listF.body.items[0].id, value: 'sure' }] }, AUTHD)
+await new Promise((resolve) => setTimeout(resolve, 20))
+process.off('unhandledRejection', onUnhandled)
+check('P30b a rejected inject does not become an unhandled rejection', unhandled === 0, unhandled)
 
 // ================= 8. 词条一致性 =================
 // client.js 里的 fallback 词典和 locale/*.json 是两份手写副本，很容易只改一边。

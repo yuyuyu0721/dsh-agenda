@@ -420,7 +420,11 @@ new Function('window', 'document', 'navigator', 'CustomEvent', source)(fakeWindo
 
 const slots = []
 const locale = {
-  register() {},
+  // 真 register 会返还 disposer；插件用 ctx.effect 归还它，这里必须返还一个真函数，
+  // 否则「热重载清理」这条路径在桩里根本没被执行过。
+  register() {
+    return () => {}
+  },
   bind() {
     return undefined
   },
@@ -431,7 +435,13 @@ const locale = {
     return { active: 'zh-CN' }
   },
 }
+const clientEffects = []
 const clientCtx = {
+  // cordis 的 effect：立即执行 body，把返回的清理函数记下来供断言检查。
+  effect(body, label) {
+    clientEffects.push({ label, cleanup: body() })
+    return () => {}
+  },
   slots: {
     // 真实 DSH 里 inject(name, fn) 会在槽位可用时回调 fn；这里立即回调，
     // 让注册走的是插件真正写的那条路径。
@@ -622,6 +632,34 @@ check('P27 the sidebar action drops its label in rail mode', () => {
   assert.equal(button.props['data-wide'], 'false')
   assert.equal(button.props['aria-label'] !== undefined, true, 'aria-label must survive the label being hidden')
   assert.ok(!text(tree).includes('Agenda'), `rail mode still renders the label: ${text(tree)}`)
+})
+
+// ================= 清理与可访问性 =================
+console.log('teardown and a11y')
+check('P28 the locale dictionaries are registered inside a ctx.effect with a disposer', () => {
+  const entry = clientEffects.find((e) => e.label === 'dsh-agenda: locales')
+  assert.ok(entry, 'locale registration is not wrapped in ctx.effect')
+  assert.equal(typeof entry.cleanup, 'function', 'the effect must return a disposer for hot reload')
+})
+
+host.turnStart()
+await host.tools[0].execute({ kind: 'question', text: '收尾检查过了吗？' }, { agent: host.agent })
+fakeWindow.dispatchEvent(new FakeEvent('dsh-agenda:open'))
+tree = await settle(dock(), 'dock')
+
+check('P29 the status text sits outside the band button and is announced', () => {
+  const band = byClass(tree, 'dsh-agenda-band')[0]
+  assert.ok(band, 'no band')
+  // 塞进按钮里会被 aria-label 盖掉，读屏用户就听不到唯一的那条反馈。
+  assert.equal(byClass(band, 'dsh-agenda-flash').length, 0, 'the flash is still inside the band button')
+  const flash = byClass(tree, 'dsh-agenda-flash')[0]
+  assert.ok(flash, 'no flash slot rendered')
+  assert.equal(flash.props.role, 'status')
+  assert.equal(flash.props['aria-live'], 'polite')
+})
+check('P30 the band carries a focus target for after the panel collapses', () => {
+  const band = byClass(tree, 'dsh-agenda-band')[0]
+  assert.ok(band.props.ref, 'the band has no ref, focus would fall back to body')
 })
 
 console.log(`\nALL PASS (${passed} checks)`)

@@ -17,6 +17,7 @@
   "skipItem": "跳过这条",
   "undoSkip": "取消跳过",
   "failed": "提交失败",
+  "offline": "清单读取失败，正在重试",
   "timedOut": "请求超时",
   "other": "其他",
   "defaultTag": "默认",
