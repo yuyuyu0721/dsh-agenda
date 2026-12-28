@@ -5,6 +5,7 @@
  * 通过 park 工具暂存到当前会话的一张清单里；用户想回答时在输入框下方
  * 一次性批量处理，提交后由本插件合成一条 followup 唤醒 agent。
  */
+import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -118,11 +119,19 @@ class AgendaStore {
     return { item, pending: this.open(sessionId).length }
   }
 
-  /** 应用一次批量回答；返回被处理的条目。 */
+  /**
+   * 应用一次批量回答。
+   *
+   * 返回 { answered, dismissed }：answered 是这一批真正拿到答复、需要投给 agent 的条目；
+   * dismissed 是被跳过的条目（同样算「已处理」，只是没有内容要投递）。
+   * 调用方必须用这两个数组一起判断有没有处理到东西——只看 answered 会让「全部跳过」
+   * 变成一次静默的数据删除。
+   */
   answer(sessionId, { answers = [], skipped = [] } = {}) {
     const list = this.items(sessionId)
     const byId = new Map(list.map((item) => [item.id, item]))
-    const handled = []
+    const answered = []
+    const dismissed = []
     const now = Date.now()
 
     for (const answer of Array.isArray(answers) ? answers : []) {
@@ -134,7 +143,7 @@ class AgendaStore {
       item.value = value
       item.answeredTs = now
       item.delivered = false
-      handled.push(item)
+      answered.push(item)
     }
 
     for (const id of Array.isArray(skipped) ? skipped : []) {
@@ -142,11 +151,12 @@ class AgendaStore {
       if (!item || item.status !== 'open') continue
       item.status = 'dismissed'
       item.answeredTs = now
+      dismissed.push(item)
     }
 
     this.sessions.set(sessionId, prune(list))
     this.persist()
-    return handled
+    return { answered, dismissed }
   }
 
   markDelivered(sessionId, ids) {
@@ -286,7 +296,14 @@ export function apply(ctx, config = {}) {
   function deliver(sessionId, text) {
     const agent = agentOf(sessionId)
     if (!agent) return false
-    const message = { content: [{ type: 'text', text }], source: { kind: 'user' } }
+    // 与宿主 createUserMessage() 产出同一个形状：UserMessage 要求 id / role / content / source。
+    // 缺 id 与 role 虽然也能塞进 inbox（inbox 不校验），但会话事件流会收到一条不合契约的消息。
+    const message = {
+      id: randomUUID(),
+      role: 'user',
+      content: [{ type: 'text', text }],
+      source: { kind: 'user' },
+    }
     // wake：followup 唤醒 driver；store：inject 只入 inbox，不打断空闲会话。
     // 投不出去就返回 false，让 turn/start 的补投逻辑在会话下次真正开跑时接手。
     try {
@@ -338,15 +355,17 @@ export function apply(ctx, config = {}) {
     if (typeof dispose === 'function') disposers.push(dispose)
   }
 
-  // 插件热重载时把路由还回去，否则宿主进程里会留下旧 handler，
+  // 插件热重载/卸载时把路由还回去，否则宿主进程里会留下旧 handler，
   // 下一次注册同一路径就会 "duplicate exact route"。
-  ctx.on('dispose', () => {
+  // 必须走 ctx.effect：cordis 没有 'dispose' 事件（Events 里不存在该成员），
+  // 注册上去的监听器永远不会被触发；只有 effect 的清理函数会随 fiber 一起跑。
+  ctx.effect(() => () => {
     for (const dispose of disposers.splice(0)) {
       try {
         dispose()
       } catch {}
     }
-  })
+  }, 'dsh-agenda: http routes')
 
   route('GET', `${API}/list`, (req, res) => {
     const url = new URL(String(req.url || '/'), 'http://dsh.local')
@@ -373,17 +392,24 @@ export function apply(ctx, config = {}) {
       sendJson(res, 400, { ok: false, error: 'sessionId is required' })
       return
     }
-    const handled = store.answer(sessionId, { answers: body.answers, skipped: body.skipped })
-    if (handled.length === 0) {
-      sendJson(res, 200, { ok: true, delivered: false, handled: 0, pending: store.open(sessionId).length })
+    const { answered, dismissed } = store.answer(sessionId, { answers: body.answers, skipped: body.skipped })
+    // handled 必须把跳过的条目也算进来：它们同样已被处理（服务端已标 dismissed），
+    // 只统计 answered 会让「全部跳过」在前端显示成「没有可提交的内容」，而数据其实已经没了。
+    const handled = answered.length + dismissed.length
+    if (handled === 0) {
+      sendJson(res, 200, { ok: true, handled: 0, delivered: false, pending: store.open(sessionId).length })
       return
     }
-    const delivered = deliver(sessionId, composeMessage(handled))
-    if (delivered) store.markDelivered(sessionId, handled.map((item) => item.id))
+    // 只有真正拿到答复的条目才需要投给 agent；全部跳过时没有消息可投，但同样是「已处理」。
+    let delivered = false
+    if (answered.length > 0) {
+      delivered = deliver(sessionId, composeMessage(answered))
+      if (delivered) store.markDelivered(sessionId, answered.map((item) => item.id))
+    }
     sendJson(res, 200, {
       ok: true,
+      handled,
       delivered,
-      handled: handled.length,
       pending: store.open(sessionId).length,
     })
   })

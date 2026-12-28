@@ -11,11 +11,11 @@ Agent 在干活时偶尔会冒出一个问题（"端口用 3000 可以吗？"）
 ## 它长什么样
 
 - 输入框下方一行：`🧺 待议 2 · 决定 1 · 问题 1 ⌄`，没有待议时**完全不出现**；它是实底卡片，不会和对话文字叠在一起。
-- 侧栏页脚也有一个同款入口（图标 + 条数），点一下就把输入框下方那条展开并刷新，两个位置看同一份清单。
+- 侧栏页脚也有一个同款入口（图标 + 条数），点一下就把输入框下方那条展开并刷新，两个位置看同一份清单；侧栏收成窄轨道时只留图标，条数照旧。
 - 点开后是两张小卡片：
   - **决定**：agent 已经按某个选项继续了，选项展开成 chips，默认项带「默认」小徽标，点一下即可改成别的，也可以填"其他"。
   - **问题**：一行输入框，随手答。
-- 底部「提交并唤醒」：把回答合成一条消息投递给 agent，会话立刻接着跑；「全部跳过」需要再点一次「确认全部跳过」才生效，避免误清空。
+- 底部「提交并唤醒」：把回答合成一条消息投递给 agent，会话立刻接着跑；「全部跳过」需要再点一次「确认全部跳过」才生效（6 秒内不点自动复原），避免误清空；每条卡片右上角还能单独「跳过」某一条，跳过项变灰划线，可再点「取消跳过」恢复。
 - 界面文案跟随 DSH 语言（中文 / English），随界面即时切换。
 
 ## 送达语义
@@ -30,7 +30,7 @@ Agent 在干活时偶尔会冒出一个问题（"端口用 3000 可以吗？"）
 在 DSH 的插件管理里安装本地 bundle：
 
 ```
-plugin_manager install_bundle target=D:\#dsh code\idea\dsh-agenda
+plugin_manager install_bundle target=/path/to/dsh-agenda
 ```
 
 或直接把目录放进 profile 的 `node_modules`，在 `cordis.yml` 里 `insert` 一个 `id: dsh-agenda` 的条目。
@@ -62,7 +62,13 @@ plugin_manager install_bundle target=D:\#dsh code\idea\dsh-agenda
 主机侧行为可以脱离 DSH 单独验证（store、park 工具、HTTP 路由、离线补投）：
 
 ```
-node dsh-agenda/scripts/smoke.mjs
+node scripts/smoke.mjs
+```
+
+客户端渲染与提交同样可以不开浏览器验证（假 DOM 跑 `client.js`）：
+
+```
+node scripts/ui.mjs
 ```
 
 ## 许可

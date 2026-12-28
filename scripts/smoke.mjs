@@ -2,8 +2,9 @@
 // 用法：node scripts/smoke.mjs        全部通过时退出码为 0。
 import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
+import { fileURLToPath } from 'node:url'
 
 const mod = await import(new URL('../index.js', import.meta.url))
 
@@ -22,6 +23,7 @@ function mount({ maxOpen = 6, parkPerTurn, wakeMode = 'wake', dataDir } = {}) {
   const tools = []
   const routes = []
   const events = []
+  const effects = []
   const messages = []
   const agent = {
     id: 's-probe',
@@ -41,8 +43,24 @@ function mount({ maxOpen = 6, parkPerTurn, wakeMode = 'wake', dataDir } = {}) {
       return undefined
     },
     tools: { register: (tool) => tools.push(tool) },
-    webServer: { register: (route) => routes.push(route) },
+    // 真 webServer.register 会返还一个卸载函数；假桩必须照做，否则「归还路由」这段代码
+    // 永远走不到，热重载残留的老 bug 会被一个只会数路由条数的断言放过。
+    webServer: {
+      register: (route) => {
+        routes.push(route)
+        return () => {
+          const at = routes.indexOf(route)
+          if (at >= 0) routes.splice(at, 1)
+        }
+      },
+    },
     on: (event, fn) => events.push([event, fn]),
+    // cordis 的 effect：立即执行 body，拿到清理函数，fiber 卸载时调用它。
+    effect: (body, label) => {
+      const cleanup = body()
+      effects.push({ label, cleanup })
+      return () => {}
+    },
   }
   mod.apply(ctx, { dataDir, maxOpen, parkPerTurn, wakeMode })
   const emit = (event, ...args) => {
@@ -52,11 +70,17 @@ function mount({ maxOpen = 6, parkPerTurn, wakeMode = 'wake', dataDir } = {}) {
     tools,
     routes,
     events,
+    effects,
     messages,
     agent,
     // 模拟一轮对话开始：turn/start 把本轮 park 配额归零，并补投未送达的答复。
     turnStart: (sessionId = 's-probe') => emit('session/event', { id: sessionId }, { type: 'turn/start' }),
-    dispose: () => emit('dispose'),
+    // 模拟插件卸载：只跑 ctx.effect 的清理函数（cordis 没有 'dispose' 事件）。
+    dispose: () => {
+      for (const { cleanup } of effects.splice(0)) {
+        if (typeof cleanup === 'function') cleanup()
+      }
+    },
     setAvailable: (v) => {
       available = v
     },
@@ -183,10 +207,27 @@ const queued = await clientA.post(
   },
   AUTHD,
 )
-check('P11 offline answer is accepted but not delivered', queued.body.handled === 2 && queued.body.delivered === false, queued.body)
+// handled 是 answered + dismissed 的总数（2 条答复 + 1 条跳过 = 3）；只有答复才投递。
+check('P11 offline answer is accepted but not delivered', queued.body.handled === 3 && queued.body.delivered === false, queued.body)
 
 const afterAnswer = await clientA.get(LIST)
 check('P12 answered and skipped items leave the open list', afterAnswer.body.items.length === 0, afterAnswer.body)
+
+// 回归：只有跳过的提交（没有任何答复）也必须算「已处理」，否则前端会把写入当成失败、条目被静默吞掉。
+A.turnStart()
+const solo = await park({ kind: 'question', text: 'skip-only regression?' })
+check('P12a a lone item is parked for the skip-only case', solo.ok === true && solo.pending === 1, solo)
+const soloList = await clientA.get(LIST)
+const beforeSoloMessages = A.messages.length
+const skipOnly = await clientA.post(ANSWER, { sessionId: 's-probe', skipped: [soloList.body.items[0].id] }, AUTHD)
+check(
+  'P12b a skip-only submission reports handled=1 with nothing delivered',
+  skipOnly.body.handled === 1 && skipOnly.body.delivered === false,
+  skipOnly.body,
+)
+check('P12c a skip-only submission sends no message to the agent', A.messages.length === beforeSoloMessages, A.messages.length)
+const afterSkipOnly = await clientA.get(LIST)
+check('P12d a skip-only submission clears the item from the open list', afterSkipOnly.body.items.length === 0, afterSkipOnly.body)
 
 // ================= 3. 事件补投 =================
 console.log('redelivery')
@@ -221,8 +262,20 @@ check('P21 nobody is left undelivered', savedItems.every((i) => i.delivered !== 
 // ================= 5. 热重载 =================
 console.log('lifecycle')
 check('P22 two routes are registered', A.routes.length === 2, A.routes.length)
-check('P23 a dispose hook exists', A.events.filter(([name]) => name === 'dispose').length === 1, A.events.length)
+
+// ================= 4b. 消息契约 =================
+// 投递给 agent 的消息必须是宿主 UserMessage 的形状（id/role/content/source），
+// 否则会以不合契约的事件流进会话；这一项直接盯住那条曾经缺 id/role 的手搓消息。
+const sent = A.messages[0] && A.messages[0].msg
+check(
+  'P22b delivered messages carry the UserMessage id and role',
+  !!sent && typeof sent.id === 'string' && sent.id.length > 0 && sent.role === 'user' && sent.source?.kind === 'user',
+  sent && { id: sent.id, role: sent.role, source: sent.source },
+)
+
+// 卸载后必须把两条路由还回去，否则热重载下一次注册报 duplicate exact route。
 A.dispose()
+check('P23 unloading returns both routes', A.routes.length === 0, A.routes.length)
 
 // ================= 6. store 模式 =================
 console.log('store mode')
@@ -253,5 +306,38 @@ check('P29 more than 4 options is clamped to 4', tooMany.ok === true && listD.bo
 const longText = await parkD({ kind: 'question', text: `${'x'.repeat(600)}` })
 const listLong = await makeClient(D).get(LIST)
 check('P30 oversized text is trimmed to the 400-char cap', longText.ok === true && listLong.body.items.some((i) => i.text.length === 400), listLong.body.items.map((i) => i.text.length))
+
+// ================= 8. 词条一致性 =================
+// client.js 里的 fallback 词典和 locale/*.json 是两份手写副本，很容易只改一边。
+// 这里直接把 client.js 源码里的 tr('key') 调用和两份 JSON 对一遍。
+console.log('locale parity')
+const here = dirname(fileURLToPath(import.meta.url))
+const zh = JSON.parse(readFileSync(join(here, '..', 'locale', 'zh.json'), 'utf8'))
+const en = JSON.parse(readFileSync(join(here, '..', 'locale', 'en.json'), 'utf8'))
+const clientSrc = readFileSync(join(here, '..', 'client.js'), 'utf8')
+
+const zhKeys = Object.keys(zh).filter((k) => k !== 'meta').sort()
+const enKeys = Object.keys(en).filter((k) => k !== 'meta').sort()
+check('P31 zh and en expose the same keys', JSON.stringify(zhKeys) === JSON.stringify(enKeys), {
+  missingInEn: zhKeys.filter((k) => !enKeys.includes(k)),
+  missingInZh: enKeys.filter((k) => !zhKeys.includes(k)),
+})
+
+const usedKeys = [...new Set([...clientSrc.matchAll(/tr\('([^']+)'\)/g)].map((m) => m[1]))].sort()
+check(
+  'P32 every tr() key exists in both locale files',
+  usedKeys.every((k) => zh[k] !== undefined && en[k] !== undefined),
+  usedKeys.filter((k) => zh[k] === undefined || en[k] === undefined),
+)
+
+// fallback 词典是 client.js 里 FALLBACK 的两块对象；它们必须同样覆盖所有用到的 key，
+// 否则 locale 服务缺失时界面会直接漏出键名。
+const fallbackBlock = clientSrc.slice(clientSrc.indexOf('const FALLBACK = {'), clientSrc.indexOf('const CSS ='))
+const fallbackZh = new Set([...fallbackBlock.matchAll(/^\s{8}([A-Za-z][A-Za-z0-9]*):/gm)].map((m) => m[1]))
+check(
+  'P33 the client fallback dictionary covers every tr() key',
+  usedKeys.every((k) => fallbackZh.has(k)),
+  usedKeys.filter((k) => !fallbackZh.has(k)),
+)
 
 console.log(`\nALL PASS (${passed} checks)`)

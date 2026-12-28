@@ -21,6 +21,7 @@
     "locale",
     "scripts",
     "README.md",
+    "README.en.md",
     "LICENSE",
     "CHANGELOG.md",
     "docs"
@@ -42,7 +43,8 @@
   "license": "MIT",
   "scripts": {
     "smoke": "node scripts/smoke.mjs",
-    "check": "node --check index.js && node --check client.js && node --check scripts/smoke.mjs"
+    "ui": "node scripts/ui.mjs",
+    "check": "node --check index.js && node --check client.js && node --check scripts/smoke.mjs && node --check scripts/ui.mjs"
   },
   "dsh": {
     "bundle": {

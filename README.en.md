@@ -11,11 +11,11 @@ Chinese documentation: [README.md](README.md)
 ## What it looks like
 
 - One row under the composer: `🧺 Agenda 2 · Decisions 1 · Questions 1 ⌄`. It **never renders** when the list is empty, and it is a solid card, so it never overlaps the conversation text.
-- The sidebar footer carries the same entry (icon + count). Clicking it expands the composer band and refreshes both; both places read the same list.
+- The sidebar footer carries the same entry (icon + count). Clicking it expands the composer band and refreshes both; both places read the same list. When the sidebar collapses to the narrow rail, the label is dropped and only the icon and count remain.
 - Expanded, you get two kinds of small cards:
   - **Decision** — the agent already continued with option A. The options are chips, the default one carries a *default* badge, one click switches to another, or type your own under "Other".
   - **Question** — a single-line input, answer it inline.
-- **Submit & wake** delivers every answer as one message, and the session picks up right away. *Skip all* requires a second click on *Confirm skip all*, so a stray click cannot wipe the list.
+- **Submit & wake** delivers every answer as one message, and the session picks up right away. *Skip all* requires a second click on *Confirm skip all* (it reverts after 6 seconds), so a stray click cannot wipe the list. Each card also has its own *Skip* toggle in its top-right corner: skipped cards grey out and cross out, and *Unskip* restores them.
 - UI strings follow the DSH language (Chinese / English) and switch live with the interface.
 
 ## Delivery semantics
@@ -65,7 +65,11 @@ Host-side behaviour can be verified without starting DSH (store, `park` tool, HT
 node scripts/smoke.mjs
 ```
 
-The script asserts 30 checks and exits non-zero on the first mismatch.
+The script asserts 38 checks and exits non-zero on the first mismatch. Client-side rendering can be checked the same way, without a browser:
+
+```
+node scripts/ui.mjs
+```
 
 ## License
 

@@ -12,14 +12,13 @@ window.__ModuleLoader__.load({
 
     const NS = 'dsh-agenda'
     const POLL_MS = 4000
+    const SKIP_CONFIRM_MS = 6000
 
     const FALLBACK = {
       'zh': {
         label: '待议',
         decisions: '决定',
         questions: '问题',
-        expand: '展开',
-        collapse: '收起',
         submit: '提交并唤醒',
         submitting: '提交中…',
         skipAll: '全部跳过',
@@ -34,13 +33,16 @@ window.__ModuleLoader__.load({
         delivered: '已送达，agent 会在下一轮读到',
         stored: '已保存，会话空闲时会在下一轮送达',
         empty: '暂无待议',
+        skipped: '已跳过',
+        skipItem: '跳过这条',
+        undoSkip: '取消跳过',
+        failed: '提交失败',
+        timedOut: '请求超时',
       },
       'en': {
         label: 'Agenda',
         decisions: 'decisions',
         questions: 'questions',
-        expand: 'Expand',
-        collapse: 'Collapse',
         submit: 'Submit & wake agent',
         submitting: 'Submitting…',
         skipAll: 'Skip all',
@@ -55,6 +57,11 @@ window.__ModuleLoader__.load({
         delivered: 'Delivered — the agent reads it next turn',
         stored: 'Saved — will be delivered when the session next runs',
         empty: 'Nothing parked',
+        skipped: 'skipped',
+        skipItem: 'Skip this',
+        undoSkip: 'Unskip',
+        failed: 'Submit failed',
+        timedOut: 'Request timed out',
       },
     }
 
@@ -67,13 +74,13 @@ window.__ModuleLoader__.load({
   --da-line-soft: var(--dsw-alias-border-l1,rgba(127,127,127,.16));
   --da-hover: var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.1));
   --da-accent: var(--dsw-alias-state-business-primary,#4f6bdb);
-  --da-amber: var(--dsw-alias-state-warning-primary,#b45309);
+  --da-amber: var(--dsw-alias-state-warn-primary,#b45309);
   box-sizing:border-box;width:100%;min-width:0;margin-top:4px;
   position:relative;z-index:2;
   background:var(--dsw-alias-bg-layer-1,#fff);
   border:1px solid var(--da-line-soft);border-radius:12px;
   padding:3px 6px;
-  font:12px/1.55 var(--dsh-font-family-content,system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif);
+  font:12px/1.55 var(--dsh-font-family-text-default,system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif);
   color:var(--da-ink-2);
 }
 .dsh-agenda-dock *{box-sizing:border-box}
@@ -87,11 +94,12 @@ window.__ModuleLoader__.load({
 .dsh-agenda-side{
   display:inline-flex;align-items:center;gap:6px;padding:6px 9px;border:0;border-radius:8px;
   background:transparent;color:var(--dsw-alias-label-secondary,#667085);
-  font:12px/1 var(--dsh-font-family-content,system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif);
+  font:12px/1 var(--dsh-font-family-text-default,system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif);
   cursor:pointer;transition:background-color .16s ease,color .16s ease;
 }
 .dsh-agenda-side:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.1));color:var(--dsw-alias-label-primary,#1f2328)}
-.dsh-agenda-side[data-has="true"]{color:var(--dsw-alias-state-warning-primary,#b45309)}
+.dsh-agenda-side[data-has="true"]{color:var(--dsw-alias-state-warn-primary,#b45309)}
+.dsh-agenda-side[data-wide="false"]{gap:4px;padding:6px 7px}
 .dsh-agenda-side-count{flex:0 0 auto;min-width:16px;padding:0 4px;border-radius:8px;background:color-mix(in srgb,currentColor 14%,transparent);color:inherit;font-size:10px;font-weight:600;line-height:16px;text-align:center}
 .dsh-agenda-band:focus-visible{outline:2px solid var(--da-accent);outline-offset:1px}
 .dsh-agenda-band[data-empty="true"]{cursor:default}
@@ -104,8 +112,11 @@ window.__ModuleLoader__.load({
 .dsh-agenda-flash{display:inline-flex;align-items:center;gap:4px;color:var(--dsw-alias-state-success-primary,#24794a);white-space:nowrap;font-size:11px}
 .dsh-agenda-chevron{display:inline-flex;flex:0 0 auto;color:var(--da-ink-3);transition:transform .18s ease}
 .dsh-agenda-band[aria-expanded="true"] .dsh-agenda-chevron{transform:rotate(180deg)}
-.dsh-agenda-body{display:grid;grid-template-rows:0fr;transition:grid-template-rows .2s ease}
-.dsh-agenda-body[data-open="true"]{grid-template-rows:1fr}
+/* 收起时用 visibility:hidden 而不是 inert：visibility 能把整棵子树从 tab 顺序和
+   无障碍树里摘掉，并且各版本 React 都无需处理布尔属性的序列化差异。
+   注意要配合 transition，让动画播完再隐藏。 */
+.dsh-agenda-body{display:grid;grid-template-rows:0fr;visibility:hidden;transition:grid-template-rows .2s ease,visibility 0s linear .2s}
+.dsh-agenda-body[data-open="true"]{grid-template-rows:1fr;visibility:visible;transition:grid-template-rows .2s ease,visibility 0s}
 .dsh-agenda-body>div{overflow:hidden;min-height:0}
 .dsh-agenda-panel{
   margin:2px 0 4px;padding:8px 2px 2px;border-top:1px dashed var(--da-line-soft);
@@ -115,7 +126,18 @@ window.__ModuleLoader__.load({
 .dsh-agenda-item{display:flex;flex-direction:column;gap:6px;padding:7px 9px;border:1px solid var(--da-line-soft);border-radius:9px;background:color-mix(in srgb,var(--da-ink) 2.4%,transparent)}
 .dsh-agenda-item[data-kind="decision"]{border-inline-start:2px solid var(--da-amber)}
 .dsh-agenda-item[data-kind="question"]{border-inline-start:2px solid var(--da-accent)}
-.dsh-agenda-q{display:flex;align-items:flex-start;gap:6px;color:var(--da-ink);font-weight:500;line-height:1.5;word-break:break-word}
+.dsh-agenda-head{display:flex;align-items:flex-start;gap:6px;min-width:0}
+.dsh-agenda-q{display:flex;align-items:flex-start;gap:6px;min-width:0;flex:1 1 auto;color:var(--da-ink);font-weight:500;line-height:1.5;word-break:break-word}
+.dsh-agenda-qtext{flex:1 1 auto;min-width:0}
+.dsh-agenda-skipbtn{
+  flex:0 0 auto;border:0;background:transparent;color:var(--da-ink-3);
+  font:inherit;font-size:10px;line-height:1.6;cursor:pointer;padding:1px 4px;border-radius:4px;
+  transition:color .14s ease,background-color .14s ease;
+}
+.dsh-agenda-skipbtn:hover{color:var(--dsw-alias-state-error-primary,#b43c3c);background:var(--da-hover)}
+.dsh-agenda-skipbtn[data-on="true"]{color:var(--dsw-alias-state-warn-primary,#b45309);font-weight:600}
+.dsh-agenda-item[data-skipped="true"]{opacity:.55}
+.dsh-agenda-item[data-skipped="true"] .dsh-agenda-qtext{text-decoration:line-through;text-decoration-thickness:1px}
 .dsh-agenda-badge{flex:0 0 auto;font-size:10px;font-weight:600;line-height:1.7;letter-spacing:.02em;padding:0 5px;border-radius:5px;color:var(--da-ink-3);background:color-mix(in srgb,var(--da-ink) 6%,transparent)}
 .dsh-agenda-why{margin:0;color:var(--da-ink-3);font-size:11px;line-height:1.45}
 .dsh-agenda-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
@@ -139,11 +161,6 @@ window.__ModuleLoader__.load({
 .dsh-agenda-input::placeholder,.dsh-agenda-textarea::placeholder{color:var(--da-ink-3)}
 .dsh-agenda-input:focus,.dsh-agenda-textarea:focus{outline:none;border-color:var(--da-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--da-accent) 16%,transparent)}
 .dsh-agenda-textarea{resize:vertical;min-height:26px}
-.dsh-agenda-skip{
-  flex:0 0 auto;border:0;background:transparent;color:var(--da-ink-3);font:inherit;font-size:11px;cursor:pointer;
-  padding:2px 4px;border-radius:5px;
-}
-.dsh-agenda-skip:hover{color:var(--dsw-alias-state-error-primary,#b43c3c);background:var(--da-hover)}
 .dsh-agenda-foot{display:flex;align-items:center;gap:8px;padding-top:2px}
 .dsh-agenda-submit{
   display:inline-flex;align-items:center;gap:5px;padding:4px 11px;border-radius:7px;cursor:pointer;
@@ -164,6 +181,7 @@ window.__ModuleLoader__.load({
 @keyframes dsh-agenda-spin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){
   .dsh-agenda-band,.dsh-agenda-body,.dsh-agenda-chip,.dsh-agenda-submit,.dsh-agenda-chevron{transition:none;animation:none}
+  .dsh-agenda-spin{animation:none}
 }
 `
 
@@ -186,6 +204,17 @@ window.__ModuleLoader__.load({
         if (typeof value === 'string' && value) return value
       }
       return ''
+    }
+
+    /**
+     * 把待议条数广播给侧栏入口。无 window（假 DOM 测试）时安静跳过，
+     * 但不吞掉 CustomEvent 构造失败之类的真实错误。
+     */
+    function publishCount(count) {
+      if (typeof window === 'undefined') return
+      if (typeof CustomEvent !== 'function') return
+      window.__dshAgendaCount = count
+      window.dispatchEvent(new CustomEvent('dsh-agenda:changed', { detail: { count } }))
     }
 
     function usePolyglot(ctx) {
@@ -211,11 +240,18 @@ window.__ModuleLoader__.load({
             if (typeof value === 'string' && value && value !== key) return value
           }
         } catch {}
+        // LocaleSnapshot 的字段是 active（不是 tag）；取不到时按浏览器语言猜，最后才用英文兜底。
         let tag = 'en'
         try {
-          if (ctx.locale && typeof ctx.locale.getSnapshot === 'function') tag = ctx.locale.getSnapshot().tag
+          if (ctx.locale && typeof ctx.locale.getSnapshot === 'function') {
+            const snapshot = ctx.locale.getSnapshot()
+            const active = snapshot && snapshot.active
+            if (typeof active === 'string' && active) tag = active
+          }
         } catch {}
-        const dict = FALLBACK[tag] || FALLBACK.zh
+        if (tag === 'en' && typeof navigator !== 'undefined' && /^zh/i.test(String(navigator.language || ''))) tag = 'zh'
+        const base = String(tag).toLowerCase().split(/[-_]/)[0]
+        const dict = FALLBACK[base] || FALLBACK.en
         return dict[key] || FALLBACK.zh[key] || key
       }, [ctx])
     }
@@ -290,34 +326,43 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function DecisionItem({ item, value, onPick, tr, disabled }) {
+    function DecisionItem({ item, value, onPick, onToggleSkip, skipped, tr, disabled }) {
       const options = Array.isArray(item.options) && item.options.length >= 2 ? item.options : []
       const isOther = value !== undefined && !options.includes(value)
       const [otherOpen, setOtherOpen] = useState(isOther)
       const [otherText, setOtherText] = useState(isOther ? value : '')
 
+      // 外部把 value 改回某个预设项时，本地草稿要跟着回到那条选项，否则输入框会留下
+      // 上一次的残字（draft 与本地状态漂移）。
+      useEffect(() => {
+        if (isOther) {
+          setOtherOpen(true)
+          setOtherText(value)
+          return
+        }
+        setOtherOpen(false)
+        setOtherText('')
+      }, [isOther, value])
+
       const commitOther = (text) => {
         setOtherText(text)
-        if (text.trim()) onPick(text)
+        // 清空也要同步回 draft：否则输入框看着空了、提交时却带着上一次的残字。
+        // 空值在 submit 里等价于「这条没答」，条目会留在清单里等下一次。
+        onPick(text)
       }
 
-      useEffect(() => {
-        if (isOther) setOtherOpen(true)
-      }, [isOther])
-
-      return React.createElement(
+      const head = React.createElement(
         'div',
-        { className: 'dsh-agenda-item', 'data-kind': 'decision' },
+        { className: 'dsh-agenda-q' },
+        React.createElement('span', { className: 'dsh-agenda-badge' }, tr('decisions')),
+        React.createElement('span', { className: 'dsh-agenda-qtext' }, item.text),
+      )
+
+      const body = [
+        item.rationale ? React.createElement('p', { key: 'why', className: 'dsh-agenda-why' }, item.rationale) : null,
         React.createElement(
           'div',
-          { className: 'dsh-agenda-q' },
-          React.createElement('span', { className: 'dsh-agenda-badge' }, tr('decisions')),
-          React.createElement('span', null, item.text),
-        ),
-        item.rationale ? React.createElement('p', { className: 'dsh-agenda-why' }, item.rationale) : null,
-        React.createElement(
-          'div',
-          { className: 'dsh-agenda-actions', role: 'group' },
+          { key: 'actions', className: 'dsh-agenda-actions', role: 'group', 'aria-label': item.text },
           options.map((option, index) =>
             React.createElement(
               'button',
@@ -325,10 +370,10 @@ window.__ModuleLoader__.load({
                 key: `${item.id}-${index}`,
                 type: 'button',
                 className: 'dsh-agenda-chip',
-                'data-on': value === option ? 'true' : 'false',
-                'aria-pressed': value === option ? 'true' : 'false',
+                'data-on': !skipped && value === option ? 'true' : 'false',
+                'aria-pressed': !skipped && value === option ? 'true' : 'false',
                 title: index === 0 ? tr('defaultHint') : option,
-                disabled,
+                disabled: disabled || skipped,
                 onClick: () => onPick(option),
               },
               index === 0
@@ -342,48 +387,85 @@ window.__ModuleLoader__.load({
             {
               type: 'button',
               className: 'dsh-agenda-chip',
-              'data-on': isOther ? 'true' : 'false',
-              disabled,
+              'data-on': !skipped && isOther ? 'true' : 'false',
+              'aria-pressed': !skipped && isOther ? 'true' : 'false',
+              'aria-expanded': otherOpen,
+              disabled: disabled || skipped,
               onClick: () => setOtherOpen((open) => !open),
             },
             tr('other'),
           ),
         ),
-        otherOpen
+        otherOpen && !skipped
           ? React.createElement(
               'div',
-              { className: 'dsh-agenda-other' },
+              { key: 'other', className: 'dsh-agenda-other' },
               React.createElement('input', {
                 className: 'dsh-agenda-input',
                 value: otherText,
+                'aria-label': item.text,
                 placeholder: tr('answerPlaceholder'),
-                disabled,
+                disabled: disabled || skipped,
                 onChange: (event) => commitOther(event.target.value),
               }),
             )
           : null,
-      )
+      ]
+
+      return itemShell({ item, skipped, onToggleSkip, tr, disabled, head, body, kind: 'decision' })
     }
 
-    function QuestionItem({ item, value, onChange, tr, disabled }) {
+    function QuestionItem({ item, value, onChange, onToggleSkip, skipped, tr, disabled }) {
+      const head = React.createElement(
+        'div',
+        { className: 'dsh-agenda-q' },
+        React.createElement('span', { className: 'dsh-agenda-badge' }, tr('questions')),
+        React.createElement('span', { className: 'dsh-agenda-qtext' }, item.text),
+      )
+
+      const body = [
+        item.rationale ? React.createElement('p', { key: 'why', className: 'dsh-agenda-why' }, item.rationale) : null,
+        skipped
+          ? null
+          : React.createElement('textarea', {
+              key: 'answer',
+              className: 'dsh-agenda-textarea',
+              rows: 1,
+              value: value || '',
+              'aria-label': item.text,
+              placeholder: tr('answerPlaceholder'),
+              disabled,
+              onChange: (event) => onChange(event.target.value),
+            }),
+      ]
+
+      return itemShell({ item, skipped, onToggleSkip, tr, disabled, head, body, kind: 'question' })
+    }
+
+    /** 两种条目共用的外壳：卡片 + 标题行 + 「跳过这条」开关。 */
+    function itemShell({ item, skipped, onToggleSkip, tr, disabled, head, body, kind }) {
       return React.createElement(
         'div',
-        { className: 'dsh-agenda-item', 'data-kind': 'question' },
+        { className: 'dsh-agenda-item', 'data-kind': kind, 'data-skipped': skipped ? 'true' : 'false' },
         React.createElement(
           'div',
-          { className: 'dsh-agenda-q' },
-          React.createElement('span', { className: 'dsh-agenda-badge' }, tr('questions')),
-          React.createElement('span', null, item.text),
+          { className: 'dsh-agenda-head' },
+          head,
+          React.createElement(
+            'button',
+            {
+              type: 'button',
+              className: 'dsh-agenda-skipbtn',
+              'data-on': skipped ? 'true' : 'false',
+              'aria-pressed': skipped ? 'true' : 'false',
+              title: skipped ? tr('undoSkip') : tr('skipItem'),
+              disabled,
+              onClick: () => onToggleSkip(item.id),
+            },
+            skipped ? tr('undoSkip') : tr('skip'),
+          ),
         ),
-        item.rationale ? React.createElement('p', { className: 'dsh-agenda-why' }, item.rationale) : null,
-        React.createElement('textarea', {
-          className: 'dsh-agenda-textarea',
-          rows: 1,
-          value: value || '',
-          placeholder: tr('answerPlaceholder'),
-          disabled,
-          onChange: (event) => onChange(event.target.value),
-        }),
+        ...body,
       )
     }
 
@@ -400,6 +482,9 @@ window.__ModuleLoader__.load({
         const [skipConfirm, setSkipConfirm] = useState(false)
         const alive = useRef(true)
         const sessionRef = useRef(sessionId)
+        const refreshSeq = useRef(0)
+        // 用 ref 做提交闸门：setBusy 要等下一次渲染才生效，双击会在同一个 tick 里进两次 submit。
+        const busyRef = useRef(false)
 
         injectStyles()
 
@@ -409,6 +494,17 @@ window.__ModuleLoader__.load({
             alive.current = false
           }
         }, [])
+
+        // 面板收起 / 换会话时把「确认全部跳过」的二次确认状态解除，避免一次误点残留到下一次。
+        useEffect(() => {
+          if (!skipConfirm) return undefined
+          if (!open) {
+            setSkipConfirm(false)
+            return undefined
+          }
+          const timer = setTimeout(() => setSkipConfirm(false), SKIP_CONFIRM_MS)
+          return () => clearTimeout(timer)
+        }, [skipConfirm, open])
 
         useEffect(() => {
           if (sessionRef.current === sessionId) return
@@ -424,15 +520,18 @@ window.__ModuleLoader__.load({
         const refresh = useCallback(async () => {
           if (!sessionId) return true
           if (typeof document !== 'undefined' && document.hidden) return true
+          // 每次请求都带上是为哪个会话发的；响回来时再比一次，切换会话造成的迟到响应直接丢掉，
+          // 否则 A 会话的清单会落到 B 会话的 dock 上。
+          const forSession = sessionId
+          const seq = refreshSeq.current + 1
+          refreshSeq.current = seq
           try {
-            const payload = await requestJson(`/dsh-agenda/v3/list?sessionId=${encodeURIComponent(sessionId)}`)
+            const payload = await requestJson(`/dsh-agenda/v3/list?sessionId=${encodeURIComponent(forSession)}`)
             if (!alive.current) return true
+            if (seq !== refreshSeq.current || sessionRef.current !== forSession) return true
             const next = Array.isArray(payload.items) ? payload.items : []
             setItems(next)
-            try {
-              window.__dshAgendaCount = next.length
-              window.dispatchEvent(new CustomEvent('dsh-agenda:changed', { detail: { count: next.length } }))
-            } catch {}
+            publishCount(next.length)
             setDraft((current) => {
               const keep = {}
               for (const item of next) {
@@ -502,8 +601,10 @@ window.__ModuleLoader__.load({
         const counts = useMemo(() => sizeOf(items), [items])
 
         const submit = useCallback(async (skipAllIds) => {
-          if (busy || items.length === 0) return
-          const skipAll = Array.isArray(skipAllIds) && skipAllIds.length > 0
+          // onClick={submit} 会把点击事件当第一个参数传进来；只认数组，别把事件当成 id 列表。
+          if (busyRef.current || items.length === 0) return
+          const ids = Array.isArray(skipAllIds) ? skipAllIds.filter((id) => typeof id === 'string') : []
+          const skipAll = ids.length > 0
           const answers = []
           const skip = []
           for (const item of items) {
@@ -528,6 +629,7 @@ window.__ModuleLoader__.load({
             return
           }
 
+          busyRef.current = true
           setBusy(true)
           try {
             const payload = await requestJson('/dsh-agenda/v3/answer', {
@@ -536,26 +638,52 @@ window.__ModuleLoader__.load({
               body: JSON.stringify({ sessionId, answers, skipped: skip }),
             })
             if (!alive.current) return
-            if (!payload.handled) {
+            // handled 是数字（answered + dismissed），不是布尔：全部跳过时它大于 0 但没有消息投递。
+            if (!payload.handled || payload.handled <= 0) {
+              // 服务端说一条都没处理到：多半是另一个窗口已经清过这份清单，拉一次让本地对齐，
+              // 否则这些已经失效的条目会一直留在面板里点不动。
               setFlash(`! ${tr('noop')}`)
+              refresh()
               return
             }
-            const handled = new Set([...answers.map((item) => item.id), ...skip])
-            setItems((current) => current.filter((item) => !handled.has(item.id)))
+            const done = new Set([...answers.map((item) => item.id), ...skip])
+            setItems((current) => current.filter((item) => !done.has(item.id)))
             setDraft({})
             setSkipped({})
             setSkipConfirm(false)
             setOpen(false)
-            setFlash(payload.delivered ? `✓ ${tr('delivered')}` : `✓ ${tr('stored')}`)
-          } catch {
-            setFlash('!')
+            setFlash(
+              payload.delivered
+                ? `✓ ${tr('delivered')}`
+                : answers.length === 0
+                  ? `✓ ${tr('skipped')}`
+                  : `✓ ${tr('stored')}`,
+            )
+            // 侧栏徽章是全局的，提交成功后立刻按新数量同步一次，别等下一次轮询。
+            publishCount(Math.max(0, items.length - done.size))
+          } catch (error) {
+            // 403 / 500 / 超时都压成一个 '!' 是没法排查的，把真实原因带到界面上。
+            const detail = String((error && error.message) || error || '')
+            const reason = /abort/i.test(detail) ? tr('timedOut') : detail || tr('failed')
+            if (alive.current) setOpen(true)
+            setFlash(`! ${tr('failed')}: ${reason}`)
           } finally {
+            busyRef.current = false
             if (alive.current) setBusy(false)
           }
-        }, [busy, items, draft, skipped, sessionId, tr])
+        }, [items, draft, skipped, sessionId, tr, refresh])
 
         const pick = useCallback((id, value) => {
           setDraft((current) => ({ ...current, [id]: value }))
+        }, [])
+
+        const toggleSkip = useCallback((id) => {
+          setSkipped((current) => {
+            const next = { ...current }
+            if (next[id]) delete next[id]
+            else next[id] = true
+            return next
+          })
         }, [])
 
         if (!sessionId) return null
@@ -632,7 +760,9 @@ window.__ModuleLoader__.load({
                         key: item.id,
                         item,
                         value: draft[item.id],
+                        skipped: skipped[item.id] === true,
                         onPick: (value) => pick(item.id, value),
+                        onToggleSkip: toggleSkip,
                         tr,
                         disabled: busy,
                       })
@@ -640,7 +770,9 @@ window.__ModuleLoader__.load({
                         key: item.id,
                         item,
                         value: draft[item.id],
+                        skipped: skipped[item.id] === true,
                         onChange: (value) => pick(item.id, value),
+                        onToggleSkip: toggleSkip,
                         tr,
                         disabled: busy,
                       }),
@@ -681,10 +813,13 @@ window.__ModuleLoader__.load({
 
     /** 侧栏页脚的入口：和输入框下方那条待议条共用同一份清单。 */
     function makeSidebarAction(ctx) {
-      return function SidebarAction() {
+      return function SidebarAction(props) {
         injectStyles()
         const tr = usePolyglot(ctx)
         const [count, setCount] = useState(0)
+        // 侧栏折叠成 56px 轨道时宿主传 wide:false（SidebarFooterActionOwnerProps），
+        // 此时只留图标和计数——文字塞进轨道会换行或被裁掉。缺省按宽栏处理。
+        const wide = !props || props.wide !== false
 
         useEffect(() => {
           if (typeof window === 'undefined') return undefined
@@ -711,12 +846,13 @@ window.__ModuleLoader__.load({
             type: 'button',
             className: 'dsh-agenda-side',
             'data-has': count > 0 ? 'true' : 'false',
+            'data-wide': wide ? 'true' : 'false',
             title: tr('label'),
             'aria-label': `${tr('label')}${count > 0 ? `: ${count}` : ''}`,
             onClick: open,
           },
           React.createElement(TrayIcon),
-          React.createElement('span', null, tr('label')),
+          wide ? React.createElement('span', null, tr('label')) : null,
           count > 0 ? React.createElement('span', { className: 'dsh-agenda-side-count' }, count) : null,
         )
       }
