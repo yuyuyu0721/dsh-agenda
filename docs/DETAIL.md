@@ -76,7 +76,7 @@ dsh-agenda/
 - HTTP 路由带版本段（`/dsh-agenda/v3/*`）：宿主热重载不会回收旧路由，版本段是升级时最稳的隔离手段；同时用 `ctx.effect(() => () => { … })` 的清理函数归还路由，热重载不再残留。（不能用 `ctx.on('dispose')`——cordis 的 `Events` 里没有 `dispose` 事件，那种监听器永远不会被触发。）
 - Host 依赖注入：`inject = ['tools', 'webServer']`；`agents`、`systemPrompt` 用 `ctx.get()` 软获取，缺任何一个都降级而不是崩溃。
 - Client 依赖注入：`inject = ['slots', 'locale']`；注册到 `conversation.composer.dock`（order 6）和 `sidebar.footer.action`（order 12），两个入口共享同一份清单。
-- 轮询：页面可见时每 4s 拉一次清单；连续失败按 4s→8s→…→30s 退避；`document.hidden` 时跳过，恢复可见立即刷新。每个响应回来时会比对请求序号和当前会话 id，切换会话时迟到的旧响应直接丢弃，不会把上一个会话的清单渲染到当前会话的 dock 上。
+- 轮询：页面可见时每 4s 拉一次清单；连续失败按 4s→8s→…→30s 退避；`document.hidden` 时降为 60s 一次的低频探活，`visibilitychange` 回到前台立即全速刷新。每个响应回来时会比对请求序号、当前会话 id 和提交序号，切换会话或刚刚提交成功时迟到的旧响应直接丢弃，不会把上一个会话的清单渲染到当前会话的 dock 上，也不会让已清空的清单「复活」。
 
 ## 7. 已知限制
 
